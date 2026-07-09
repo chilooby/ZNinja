@@ -4,20 +4,23 @@ const { autoUpdater } = require('electron-updater');
 const fs = require('fs');
 const path = require('path');
 
-// --- Load Modules ---
-const config = require('./config.cjs');
-const native = require('./native.cjs');
-const gemini = require('./gemini.cjs');
-
 // --- Environment Setup ---
+// Load .env BEFORE requiring config.cjs so OPENROUTER_API_KEY is in process.env
+// before any config logic runs.
 require('dotenv').config({ path: path.join(__dirname, '../.env') });
-if (!process.env.VITE_GEMINI) {
+if (!process.env.VITE_GEMINI && !process.env.OPENROUTER_API_KEY) {
     require('dotenv').config({ path: path.join(__dirname, '../../.env') });
 }
 
-// Determine initial window height based on API key status
-const initialKeys = config.getApiKeys();
-const initialHeight = (initialKeys && initialKeys.length > 0) ? 400 : 500;
+// --- Load Modules ---
+const config = require('./config.cjs');
+const native = require('./native.cjs');
+const ai = require('./ai.cjs');
+
+// Determine initial window height based on whether ANY provider is configured
+const initialKeyState = config.getConfiguredKeys();
+const hasAnyKey = !!(initialKeyState.openrouter || initialKeyState.gemini);
+const initialHeight = hasAnyKey ? 400 : 500;
 
 function createWindow() {
     const helperWin = new BrowserWindow({
@@ -77,8 +80,8 @@ function createWindow() {
     ipcMain.handle('save-api-key', async (_, data) => {
         const success = config.saveApiKey(data);
         if (success) {
-            // Immediately fetch available models for this new key
-            const modelResult = await gemini.listModels();
+            // Immediately fetch available models for the active provider
+            const modelResult = await ai.listModels();
             if (modelResult.success) {
                 config.saveAvailableModels(modelResult.models);
             }
@@ -107,19 +110,12 @@ function createWindow() {
     ipcMain.handle('delete-session', async (_, sessionId) => config.deleteSession(sessionId));
     ipcMain.handle('clear-all-sessions', async () => config.saveSessions([]));
 
-    // Gemini
-    ipcMain.handle('list-models', async () => {
-        // Try to get from local config first (Fast)
-        const storedModels = config.getAvailableModels();
-        if (storedModels && storedModels.length > 0) {
-            return { success: true, models: storedModels };
-        }
-        // Fallback to fresh fetch if none stored
-        return gemini.listModels();
-    });
-    ipcMain.handle('ask-gemini', async (_, payload) => gemini.askGemini(payload));
+    // AI provider (OpenRouter primary, Gemini legacy fallback)
+    ipcMain.handle('list-models', async () => ai.listModels());
+    ipcMain.handle('ask-gemini', async (_, payload) => ai.askAI(payload));
+    ipcMain.handle('ask-ai', async (_, payload) => ai.askAI(payload));
     ipcMain.on('stream-gemini', async (event, payload) => {
-        gemini.streamGemini(payload, {
+        ai.streamAI(payload, {
             onChunk: (data, replace = false) => {
                 if (typeof data === 'string') {
                     win.webContents.send('gemini-chunk', { text: data, replace });
@@ -132,7 +128,7 @@ function createWindow() {
         });
     });
     ipcMain.on('stop-gemini', () => {
-        gemini.abortActiveStream();
+        ai.abortActiveStream();
     });
 
     ipcMain.handle('capture-screen', async () => {

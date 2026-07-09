@@ -6,6 +6,26 @@ const { app, safeStorage } = require('electron');
 const configPath = path.join(app.getPath('userData'), 'config.json');
 const sessionsPath = path.join(app.getPath('userData'), 'chat-sessions.json');
 
+// --- Internal helpers ---
+function readConfig() {
+    try {
+        if (fs.existsSync(configPath)) return JSON.parse(fs.readFileSync(configPath, 'utf8'));
+    } catch (e) {
+        console.error('Error reading config:', e);
+    }
+    return {};
+}
+
+function writeConfig(data) {
+    try {
+        fs.writeFileSync(configPath, JSON.stringify(data, null, 2));
+        return true;
+    } catch (e) {
+        console.error('Error writing config:', e);
+        return false;
+    }
+}
+
 // --- API Key & Persona ---
 function getApiKeys() {
     try {
@@ -59,17 +79,66 @@ function getApiKey() {
     return keys.length > 0 ? keys[0] : null;
 }
 
+// --- OpenRouter ---
+function getOpenRouterApiKey() {
+    const envKey = process.env.OPENROUTER_API_KEY;
+    if (envKey && envKey.trim()) return envKey.trim();
+    const data = readConfig();
+    if (!data || !data.openRouterApiKey) return null;
+    if (data.openRouterEncrypted && safeStorage.isEncryptionAvailable()) {
+        try {
+            return safeStorage.decryptString(Buffer.from(data.openRouterApiKey, 'base64'));
+        } catch (e) {
+            // Likely plain text fallback; auto-repair the flag.
+            try {
+                data.openRouterEncrypted = false;
+                fs.writeFileSync(configPath, JSON.stringify(data, null, 2));
+            } catch (_) { /* ignore */ }
+            return data.openRouterApiKey;
+        }
+    }
+    return data.openRouterApiKey;
+}
+
+function getOpenRouterModel() {
+    return process.env.OPENROUTER_MODEL || 'google/gemini-2.5-flash';
+}
+
+function getOpenRouterFallbackModel() {
+    return process.env.OPENROUTER_FALLBACK_MODEL || 'google/gemini-2.5-flash-lite';
+}
+
+// --- Provider selection ---
+function getSelectedProvider() {
+    const envProvider = (process.env.AI_PROVIDER || process.env.ZNINJA_AI_PROVIDER || '').trim().toLowerCase();
+    if (envProvider === 'openrouter' || envProvider === 'gemini') return envProvider;
+    const data = readConfig();
+    if (data && typeof data.aiProvider === 'string') {
+        const stored = data.aiProvider.trim().toLowerCase();
+        if (stored === 'openrouter' || stored === 'gemini') return stored;
+    }
+    if (process.env.OPENROUTER_API_KEY && process.env.OPENROUTER_API_KEY.trim()) return 'openrouter';
+    if (data && data.openRouterApiKey) return 'openrouter';
+    if (getApiKeys().length > 0) return 'gemini';
+    return 'openrouter';
+}
+
+function getConfiguredKeys() {
+    return {
+        openrouter: !!getOpenRouterApiKey(),
+        gemini: getApiKeys().length > 0
+    };
+}
+
 function saveApiKey(payload) {
     try {
-        let current = {};
-        if (fs.existsSync(configPath)) {
-            current = JSON.parse(fs.readFileSync(configPath, 'utf8'));
-        }
-        
+        let current = readConfig();
+
+        // Normalize payload
         let keysToSave = [];
         let shouldEncrypt = false;
+        let providerOverride = null;
 
-        // Support saving both key(s) and role
         if (typeof payload === 'object' && !Array.isArray(payload)) {
             if (payload.keys && Array.isArray(payload.keys)) {
                 keysToSave = payload.keys.filter(k => k && k.trim());
@@ -78,28 +147,50 @@ function saveApiKey(payload) {
             }
             if (payload.role) current.systemInstruction = payload.role;
             if (payload.encrypted !== undefined) shouldEncrypt = payload.encrypted;
+            if (payload.provider) providerOverride = String(payload.provider).trim().toLowerCase();
         } else if (Array.isArray(payload)) {
             keysToSave = payload.filter(k => k && k.trim());
-        } else {
+        } else if (payload) {
             keysToSave = [payload];
         }
 
-        current.isEncrypted = shouldEncrypt;
+        // Resolve target provider: explicit override wins, then key shape
+        // (OpenRouter keys are "sk-or-..."), then current selection.
+        let targetProvider = (providerOverride === 'openrouter' || providerOverride === 'gemini')
+            ? providerOverride
+            : null;
+        if (!targetProvider && keysToSave.length > 0) {
+            targetProvider = keysToSave[0].trim().startsWith('sk-or-') ? 'openrouter' : null;
+        }
+        if (!targetProvider) targetProvider = getSelectedProvider();
 
-        if (shouldEncrypt && safeStorage.isEncryptionAvailable()) {
-            current.apiKeys = keysToSave.map(k => {
-                const encryptedBuffer = safeStorage.encryptString(k);
-                return encryptedBuffer.toString('base64');
-            });
+        if (targetProvider === 'openrouter') {
+            // OpenRouter: store a single key under data.openRouterApiKey
+            const primary = keysToSave.length > 0 ? keysToSave[0] : '';
+            if (primary) {
+                if (shouldEncrypt && safeStorage.isEncryptionAvailable()) {
+                    current.openRouterApiKey = safeStorage.encryptString(primary).toString('base64');
+                    current.openRouterEncrypted = true;
+                } else {
+                    current.openRouterApiKey = primary;
+                    current.openRouterEncrypted = false;
+                }
+            }
         } else {
-            current.apiKeys = keysToSave;
+            // Gemini: keep existing apiKeys path
+            current.isEncrypted = shouldEncrypt;
+            if (shouldEncrypt && safeStorage.isEncryptionAvailable()) {
+                current.apiKeys = keysToSave.map(k => safeStorage.encryptString(k).toString('base64'));
+            } else {
+                current.apiKeys = keysToSave;
+            }
+            if (current.apiKeys.length > 0) current.apiKey = current.apiKeys[0];
         }
 
-        // Backward compatibility
-        if (current.apiKeys.length > 0) current.apiKey = current.apiKeys[0];
+        // Persist the active provider
+        current.aiProvider = targetProvider;
 
-        fs.writeFileSync(configPath, JSON.stringify(current, null, 2));
-        return true;
+        return writeConfig(current);
     } catch (e) {
         console.error("Error saving config:", e);
         return false;
@@ -108,20 +199,15 @@ function saveApiKey(payload) {
 
 function clearApiKey() {
     try {
-        if (fs.existsSync(configPath)) {
-            const current = JSON.parse(fs.readFileSync(configPath, 'utf8'));
-            if (current.apiKey) {
-                delete current.apiKey;
-            }
-            if (current.apiKeys) {
-                delete current.apiKeys;
-            }
-            if (current.availableModels) {
-                delete current.availableModels;
-            }
-            fs.writeFileSync(configPath, JSON.stringify(current, null, 2));
-        }
-        return true;
+        if (!fs.existsSync(configPath)) return true;
+        const current = readConfig();
+        delete current.apiKey;
+        delete current.apiKeys;
+        delete current.isEncrypted;
+        delete current.openRouterApiKey;
+        delete current.openRouterEncrypted;
+        delete current.availableModels;
+        return writeConfig(current);
     } catch (e) {
         console.error("Error clearing config:", e);
         return false;
@@ -230,5 +316,11 @@ module.exports = {
     getSessions,
     saveSessions,
     upsertSession,
-    deleteSession
+    deleteSession,
+    // OpenRouter additions
+    getSelectedProvider,
+    getConfiguredKeys,
+    getOpenRouterApiKey,
+    getOpenRouterModel,
+    getOpenRouterFallbackModel
 };

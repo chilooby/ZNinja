@@ -132,11 +132,11 @@ const MeetingRecorder = ({ onRecordingComplete }) => {
             }
 
             // 4. Record
-            const mimeType = selectedMode === 'video' 
-                ? 'video/webm; codecs=vp9,opus' 
-                : 'audio/webm; codecs=opus';
-                
-            const options = MediaRecorder.isTypeSupported(mimeType) ? { mimeType } : {};
+            const audioCandidates = ['audio/ogg; codecs=opus', 'audio/webm; codecs=opus', 'audio/webm'];
+            const videoCandidates = ['video/webm; codecs=vp9,opus', 'video/webm; codecs=vp8,opus', 'video/webm'];
+            const candidates = selectedMode === 'video' ? videoCandidates : audioCandidates;
+            const pickedMime = candidates.find(m => MediaRecorder.isTypeSupported(m));
+            const options = pickedMime ? { mimeType: pickedMime } : {};
 
             const recorder = new MediaRecorder(finalStream, options);
             mediaRecorderRef.current = recorder;
@@ -148,7 +148,7 @@ const MeetingRecorder = ({ onRecordingComplete }) => {
             };
 
             recorder.onstop = () => {
-                const type = selectedMode === 'video' ? 'video/webm' : 'audio/webm';
+                const type = recorder.mimeType || pickedMime || (selectedMode === 'video' ? 'video/webm' : 'audio/webm');
                 const blob = new Blob(chunksRef.current, { type });
                 if (blob.size > 0) {
                     setRecordedBlob(blob);

@@ -79,7 +79,7 @@ const SetupScreen = ({
                 <h2 className="text-2xl font-bold mb-1 text-center bg-gradient-to-r from-emerald-400 to-emerald-600 bg-clip-text text-transparent">Zninja Setup</h2>
 
                 <div className="h-0.5 w-12 bg-emerald-500 mx-auto mb-3 rounded-full opacity-50" />
-                <p className="text-neutral-400 text-xs mb-4 text-center leading-relaxed">Enter your Google Gemini API Keys. System will automatically rotate keys if quota is exceeded.</p>
+                <p className="text-neutral-400 text-xs mb-4 text-center leading-relaxed">Enter your AI provider API key (OpenRouter by default). System will automatically rotate keys if quota is exceeded.</p>
 
                 
                 <form onSubmit={onSave} style={{ WebkitAppRegion: 'no-drag' }} className="space-y-4">
@@ -143,8 +143,9 @@ const SetupScreen = ({
                         Activate Runtime
                     </button>
                     
-                    <div className="text-center pt-2">
-                        <a href="https://aistudio.google.com/app/apikey" target="_blank" rel="noopener noreferrer" className="text-[10px] text-blue-400 hover:underline hover:text-blue-300 opacity-70">Get Free API Key here &rarr;</a>
+                    <div className="text-center pt-2 space-y-1">
+                        <a href="https://openrouter.ai/settings/keys" target="_blank" rel="noopener noreferrer" className="block text-xs text-emerald-400 hover:underline hover:text-emerald-300">Get an OpenRouter API Key &rarr;</a>
+                        <a href="https://aistudio.google.com/app/apikey" target="_blank" rel="noopener noreferrer" className="block text-[9px] text-neutral-500 hover:underline hover:text-neutral-300 opacity-70">Or use a legacy Google Gemini key</a>
                     </div>
                 </form>
             </div>
